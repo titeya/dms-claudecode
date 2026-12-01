@@ -5,6 +5,7 @@ import qs.Common
 import qs.Services
 import qs.Widgets
 import qs.Modules.Plugins
+import qs.DCommon.Widgets
 import "translations.js" as Tr
 
 PluginComponent {
@@ -1622,7 +1623,7 @@ PluginComponent {
                         anchors.margins: Theme.spacingM
                         spacing: Theme.spacingS
 
-                        DankIcon {
+                        DIcon {
                             id: allTimeIcon
                             name: "calendar_today"
                             size: 14

@@ -3,6 +3,7 @@ import qs.Common
 import qs.Services
 import qs.Widgets
 import qs.Modules.Plugins
+import qs.DCommon.Widgets
 import "translations.js" as Tr
 
 PluginSettings {
@@ -147,21 +148,21 @@ PluginSettings {
             width: parent.width
             spacing: Theme.spacingS
 
-            DankTextField {
+            DTextField {
                 id: profileNameInput
                 width: customProfilesSetting.nameColumnWidth
                 placeholderText: "work"
                 Keys.onReturnPressed: customProfilesSetting.addItem()
             }
 
-            DankTextField {
+            DTextField {
                 id: profilePathInput
                 width: parent.width - customProfilesSetting.nameColumnWidth - customProfilesSetting.actionWidth - parent.spacing * 2
                 placeholderText: "~/.ccp/data/work"
                 Keys.onReturnPressed: customProfilesSetting.addItem()
             }
 
-            DankButton {
+            DButton {
                 width: customProfilesSetting.actionWidth
                 height: 40
                 text: root.tr("Add")
