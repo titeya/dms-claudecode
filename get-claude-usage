@@ -140,7 +140,8 @@ count_profile_tokens() {
 
     # Scan originals too: a recent resumed transcript can contain copies of
     # messages from an old file. File mtimes cannot bound billing dates.
-    find "$proj_dir" -name "*.jsonl" -exec cat {} + 2>/dev/null \
+    # grep is only a coarse pre-filter: it drops most of the data far faster than jq can parse it.
+    find "$proj_dir" -name "*.jsonl" -exec grep -h '"type": *"assistant"' {} + 2>/dev/null \
         | jq -r -R 'fromjson? | select(.type == "assistant")
             # Bucket by LOCAL calendar date, not UTC. Timestamps are ISO-8601 UTC
             # (e.g. 2026-06-30T00:10:33Z); convert to the local date so the daily
