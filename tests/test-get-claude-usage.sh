@@ -996,6 +996,16 @@ if [ "$(id -u)" -ne 0 ]; then
     assert_match "$OUTPUT40" "^AUTH_STATE=" "cache: read-only cache folder does not stop the rest"
 fi
 
+# A record of an unexpected shape costs only itself, not the other transcripts
+ENV45=$(setup_env "test45")
+for name in a b; do
+    {
+        make_jsonl_line "$TODAY" claude-opus-4 50 0 0 0 "$name"
+        echo '{"type":"assistant","message":"text instead of an object"}'
+    } > "$ENV45/.claude/projects/test-project/$name.jsonl"
+done
+assert_eq "$(week_tokens "$ENV45")" "100" "cache: malformed records do not hide other transcripts"
+
 # A plain file where the cache folder should be: nothing can be written there
 ENV41=$(setup_env "test41")
 make_jsonl_line "$TODAY" claude-opus-4 33 0 0 0 s1 > "$ENV41/.claude/projects/test-project/a.jsonl"

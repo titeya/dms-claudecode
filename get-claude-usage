@@ -158,7 +158,8 @@ count_profile_tokens() {
                    and (.requestId | type) == "string" and (.requestId | length) > 0)
                then ([.message.id, .requestId] | tojson | @base64)
                else "-" end) as $key
-            | "\($d) \(.message.model // "unknown") \(.message.usage.input_tokens // 0) \(.message.usage.output_tokens // 0) \(.message.usage.cache_read_input_tokens // 0) \(.message.usage.cache_creation_input_tokens // 0) \(.sessionId // "unknown") \($key)"'
+            | "\($d) \(.message.model // "unknown") \(.message.usage.input_tokens // 0) \(.message.usage.output_tokens // 0) \(.message.usage.cache_read_input_tokens // 0) \(.message.usage.cache_creation_input_tokens // 0) \(.sessionId // "unknown") \($key)"' \
+        || [ $? -eq 5 ]  # 5: some record had an unexpected shape and was skipped
     }
 
     # Usage: tail_sum <transcript> <offset>
