@@ -953,7 +953,8 @@ assert_eq "$(week_tokens "$ENV40")" "115" "cache: completed line is counted once
 
 # A run killed after appending rows but before saving the offset
 ROWS40=$(find "$ENV40/.cache/dms-claude-usage" -name '*.rows')
-tail -n 1 "$ROWS40" >> "$ROWS40"
+LAST40=$(tail -n 1 "$ROWS40")
+printf '%s\n' "$LAST40" >> "$ROWS40"
 make_jsonl_line "$TODAY" claude-opus-4 1 0 0 0 s1 >> "$T40"
 assert_eq "$(week_tokens "$ENV40")" "116" "cache: rows of an interrupted run are dropped"
 
