@@ -29,7 +29,8 @@ PluginComponent {
     property int refreshInterval: (pluginData.refreshInterval || 2) * 60000
     property bool showPacing: pluginData.showPacing !== false
     property var customProfiles: pluginData.customProfiles || []
-    property bool customProfilesRefreshPending: false
+    property bool refreshPending: false
+    property string profileNames: ""
 
     // API usage data
     property string subscriptionType: ""
@@ -232,7 +233,7 @@ PluginComponent {
             root.countdownNow = now;
             // Large gap (>2min) indicates wake from sleep — force immediate refresh.
             // Likewise once a rate window has reset: its old percentage is wrong now.
-            var due = elapsed > 120000 || resetSince(root.fiveHourReset, root.lastRunAt, now) || resetSince(root.sevenDayReset, root.lastRunAt, now);
+            var due = elapsed > 120000 || [root.fiveHourReset, root.sevenDayReset, root.displayFiveHourReset, root.displaySevenDayReset].some(r => resetSince(r, root.lastRunAt, now));
             if (due && !usageProcess.running) {
                 usageProcess.running = true;
             }
@@ -593,6 +594,10 @@ PluginComponent {
             break;
         case "PROFILES":
             {
+                // Refilling the model would close the open profile list
+                if (val === profileNames)
+                    break;
+                profileNames = val;
                 profileListModel.clear();
                 profileListModel.append({
                     name: "all"
@@ -736,9 +741,14 @@ PluginComponent {
     // Pick up an added/removed profile now instead of waiting for the refresh timer.
     // DMS hands over a new array whenever any setting changes, so compare contents.
     readonly property string customProfilesKey: JSON.stringify(customProfiles)
-    onCustomProfilesKeyChanged: {
+    onCustomProfilesKeyChanged: runNow()
+    // DMS sets pluginId, and with it the path, only after creating the widget
+    onScriptPathChanged: runNow()
+
+    // Runs the script, again if it is running with what it was started with.
+    function runNow() {
         if (usageProcess.running)
-            customProfilesRefreshPending = true;
+            refreshPending = true;
         else
             usageProcess.running = true;
     }
@@ -758,13 +768,13 @@ PluginComponent {
         }
 
         onExited: (exitCode, exitStatus) => {
-            root.scriptFailed = exitCode !== 0;
+            root.scriptFailed = exitCode !== 0 && !root.refreshPending;
             if (exitCode === 0) {
                 root.isLoading = false;
                 root.refreshEpoch++;
             }
-            if (root.customProfilesRefreshPending) {
-                root.customProfilesRefreshPending = false;
+            if (root.refreshPending) {
+                root.refreshPending = false;
                 Qt.callLater(function() {
                     if (!usageProcess.running)
                         usageProcess.running = true;
@@ -902,7 +912,7 @@ PluginComponent {
             Repeater {
                 model: profileListModel
                 delegate: Rectangle {
-                    width: tabLabel.implicitWidth + Theme.spacingM * 2
+                    width: Math.min(tabLabel.implicitWidth + Theme.spacingM * 2, parent.width)
                     height: 32
                     radius: 16
                     color: root.selectedProfile === name ? Theme.primary : Theme.surfaceVariant
@@ -916,6 +926,8 @@ PluginComponent {
                     StyledText {
                         id: tabLabel
                         anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - Theme.spacingM * 2)
+                        elide: Text.ElideRight
                         text: name === "all" ? root.tr("All") : name
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: root.selectedProfile === name ? Font.Medium : Font.Normal
@@ -953,6 +965,7 @@ PluginComponent {
                     spacing: Theme.spacingXS
 
                     StyledText {
+                        id: dropdownLabel
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.tr("Profile") + ":"
                         font.pixelSize: Theme.fontSizeSmall
@@ -961,6 +974,8 @@ PluginComponent {
 
                     StyledText {
                         anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - dropdownLabel.width - parent.spacing
+                        elide: Text.ElideRight
                         text: root.selectedProfile === "all" ? root.tr("All") : root.selectedProfile
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: Font.Medium
@@ -999,7 +1014,10 @@ PluginComponent {
                             StyledText {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.left: parent.left
+                                anchors.right: parent.right
                                 anchors.leftMargin: Theme.spacingXS
+                                anchors.rightMargin: Theme.spacingXS
+                                elide: Text.ElideRight
                                 text: name === "all" ? root.tr("All") : name
                                 font.pixelSize: Theme.fontSizeSmall
                                 color: root.selectedProfile === name ? Theme.primaryText : Theme.surfaceText
@@ -1557,7 +1575,7 @@ PluginComponent {
                         if (root.selectedProfile === "all")
                             return modelListData.count > 0;
                         var pd = root.profileData[root.selectedProfile];
-                        return pd && pd.weekModels && pd.weekModels.length > 0;
+                        return !!(pd && pd.weekModels && pd.weekModels.length > 0);
                     }
 
                     Column {
