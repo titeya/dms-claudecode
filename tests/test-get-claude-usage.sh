@@ -930,6 +930,26 @@ assert_eq "$(usage_field "$OUTPUT39" WEEK_TOKENS)" "150" "each field uses its ma
 assert_eq "$(usage_field "$OUTPUT39" WEEK_MESSAGES)" "2" "one deduplicated message per profile"
 assert_match "$(usage_field "$OUTPUT39" PROFILE_WEEK_TOKENS)" "default:100,work:50" "profile totals stay independent"
 
+# Without jq every figure would be 0: fail instead, so the widget can say so
+ENV_TOOLS=$(setup_env "test-tools")
+mkdir "$ENV_TOOLS/bin"
+for tool in bash mktemp rm; do ln -s "$(command -v $tool)" "$ENV_TOOLS/bin/$tool"; done
+STATUS=0
+OUTPUT_TOOLS=$(HOME="$ENV_TOOLS" PATH="$ENV_TOOLS/bin" bash "$SCRIPT" 2>&1) || STATUS=$?
+assert_eq "$STATUS" "127" "a missing jq is an error"
+assert_eq "$OUTPUT_TOOLS" "get-claude-usage: jq is not installed" "a missing jq is named"
+
+# A cached percentage is wrong once its window has reset
+ENV_RESET=$(setup_env "test-reset")
+echo '{"claudeAiOauth":{"accessToken":"t"}}' > "$ENV_RESET/.claude/.credentials.json"
+usage_after_reset() { # <reset, seconds from now>
+    jq -nc --arg id "$ENV_RESET/.claude/.credentials.json" --argjson at "$1" '{cached_at: (now - 30 | floor), identity: $id,
+        data: {five_hour: {utilization: 95, resets_at: (now + $at | strftime("%Y-%m-%dT%H:%M:%S.123456+00:00"))}, seven_day: null}}' > "$ENV_RESET/.claude/usage-cache.json"
+    usage_field "$(MOCK_USAGE_BODY='{"five_hour":{"utilization":1,"resets_at":"2099-01-01T00:00:00Z"}}' run_script "$ENV_RESET")" FIVE_HOUR_UTIL
+}
+assert_eq "$(usage_after_reset 60)" "95" "usage cache: used until the window resets"
+assert_eq "$(usage_after_reset -10)" "1" "usage cache: not used once the window has reset"
+
 # ============================================================
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

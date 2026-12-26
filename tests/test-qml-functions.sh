@@ -31,9 +31,9 @@ JS_HARNESS='
 // --- Functions extracted from ClaudeCodeUsageWidget.qml ---
 
 function formatTokens(n) {
-    if (n >= 1000000000) return (n / 1000000000).toFixed(1) + "B"
-    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M"
-    if (n >= 1000) return (n / 1000).toFixed(1) + "K"
+    if (n >= 999950000) return (n / 1000000000).toFixed(1) + "B"
+    if (n >= 999950) return (n / 1000000).toFixed(1) + "M"
+    if (n >= 999.5) return (n / 1000).toFixed(1) + "K"
     return Math.round(n).toString()
 }
 
@@ -117,9 +117,9 @@ function formatCost(usd, lang, usdEurRate) {
     var n = useEur ? usd * usdEurRate : usd
     var sym = useEur ? "" : "$"
     var suffix = useEur ? " €" : ""
-    if (n >= 1000) return sym + (n / 1000).toFixed(1) + "K" + suffix
-    if (n >= 100) return sym + Math.round(n) + suffix
-    if (n >= 10) return sym + n.toFixed(1) + suffix
+    if (n >= 999.5) return sym + (n / 1000).toFixed(1) + "K" + suffix
+    if (n >= 99.95) return sym + Math.round(n) + suffix
+    if (n >= 9.995) return sym + n.toFixed(1) + suffix
     return sym + n.toFixed(2) + suffix
 }
 
@@ -205,7 +205,9 @@ test_format_tokens 1 "1" "formatTokens(1) = 1"
 test_format_tokens 999 "999" "formatTokens(999) = 999"
 test_format_tokens 1000 "1.0K" "formatTokens(1000) = 1.0K"
 test_format_tokens 1500 "1.5K" "formatTokens(1500) = 1.5K"
-test_format_tokens 999999 "1000.0K" "formatTokens(999999) = 1000.0K"
+test_format_tokens 999949 "999.9K" "formatTokens(999949) = 999.9K"
+test_format_tokens 999999 "1.0M" "formatTokens(999999) = 1.0M"
+test_format_tokens 999960000 "1.0B" "formatTokens(999960000) = 1.0B"
 test_format_tokens 1000000 "1.0M" "formatTokens(1M) = 1.0M"
 test_format_tokens 1500000 "1.5M" "formatTokens(1.5M) = 1.5M"
 test_format_tokens 1000000000 "1.0B" "formatTokens(1B) = 1.0B"
@@ -303,6 +305,9 @@ test_format_cost() {
 test_format_cost 0 "en" 0 "\$0.00" "formatCost(0) USD = \$0.00"
 test_format_cost 5.5 "en" 0 "\$5.50" "formatCost(5.5) USD = \$5.50"
 test_format_cost 15.3 "en" 0 "\$15.3" "formatCost(15.3) USD = \$15.3"
+test_format_cost 99.96 "en" 0 "\$100" "formatCost(99.96) USD = \$100"
+test_format_cost 9.999 "en" 0 "\$10.0" "formatCost(9.999) USD = \$10.0"
+test_format_cost 999.7 "en" 0 "\$1.0K" "formatCost(999.7) USD = \$1.0K"
 test_format_cost 150 "en" 0 "\$150" "formatCost(150) USD = \$150"
 test_format_cost 1500 "en" 0 "\$1.5K" "formatCost(1500) USD = \$1.5K"
 
@@ -533,6 +538,27 @@ result=$(run_js "${JS_HARNESS} console.log(displayAuthState({authState: 'missing
 assert_json "$result" 'missing' "displayAuthState prefers the selected profile's state"
 result=$(run_js "${JS_HARNESS} console.log(displayAuthState({weekTokens: 1}, 'expired'))")
 assert_json "$result" 'expired' "displayAuthState falls back when the profile has no state"
+
+echo "=== Functions read from the widget itself ==="
+WIDGET="$(cd "$(dirname "$0")/.." && pwd)/ClaudeCodeUsageWidget.qml"
+widget_function() { sed -n "/^    function $1(/,/^    }/p" "$WIDGET"; }
+
+# The copies above must not drift from the widget
+for case in 'formatTokens(999)' 'formatTokens(999.6)' 'formatTokens(999949)' 'formatTokens(999950)' 'formatTokens(999950000)'; do
+    assert_json "$(run_js "$(widget_function formatTokens) console.log($case)")" "$(run_js "${JS_HARNESS} console.log($case)")" "$case matches the widget"
+done
+
+models() { run_js "$(widget_function parseModels) console.log(JSON.stringify(parseModels('$1').map(m => m.modelName + ' ' + m.modelTokens)))"; }
+assert_json "$(models 'haiku=5,opus=90,sonnet=20')" '["opus 90","sonnet 20","haiku 5"]' "parseModels sorts by use"
+assert_json "$(models '')" '[]' "parseModels accepts no models"
+
+reset_since() { run_js "$(widget_function resetSince) console.log(resetSince('$1', $2, $3))"; }
+RESET=2026-01-01T00:00:00Z
+RESET_MS=1767225600000
+assert_json "$(reset_since $RESET $((RESET_MS - 60000)) $((RESET_MS - 1)))" "false" "resetSince: not before the reset"
+assert_json "$(reset_since $RESET $((RESET_MS - 60000)) $RESET_MS)" "true" "resetSince: once the window has reset"
+assert_json "$(reset_since $RESET $((RESET_MS + 1000)) $((RESET_MS + 60000)))" "false" "resetSince: only until the next run"
+assert_json "$(reset_since '' 0 $RESET_MS)" "false" "resetSince: no reset time"
 
 # ============================================================
 echo ""

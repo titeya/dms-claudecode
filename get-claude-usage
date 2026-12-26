@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -eu
 
+# Without them every value would come out as 0, which looks like real data
+for tool in jq curl; do
+    command -v "$tool" > /dev/null || { echo "get-claude-usage: $tool is not installed" >&2; exit 127; }
+done
+
 TMPDIR_ROOT=$(mktemp -d)
 trap 'rm -rf "$TMPDIR_ROOT"' EXIT
 
@@ -303,6 +308,12 @@ fetch_profile_usage() {
         now_ts=$(date +%s)
         age=$(( now_ts - cache_ts ))
         [ "$cache_matches" = true ] && [ "$age" -lt "$USAGE_CACHE_TTL" ] && use_cache=true
+        # A window that has reset since then starts from 0 again
+        if [ "$use_cache" = true ] && jq -e '.cached_at as $since
+            | [.data.five_hour, .data.seven_day | .resets_at? // empty | (.[0:19] + "Z" | fromdateiso8601)?]
+            | any(. > $since and . <= now)' "$cache_file" > /dev/null 2>&1; then
+            use_cache=false
+        fi
     fi
 
     if [ "$use_cache" = true ]; then

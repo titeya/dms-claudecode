@@ -98,6 +98,8 @@ var strings = {
         { fr: "La connexion à Claude Code a expiré. Exécutez `claude` pour la renouveler.", es: "El inicio de sesión de Claude Code ha caducado. Ejecuta `claude` para renovarlo." },
     "The usage API is rate limiting requests. Showing the last known values.":
         { fr: "L'API d'utilisation limite les requêtes. Dernières valeurs connues affichées.", es: "La API de uso está limitando las solicitudes. Se muestran los últimos valores conocidos." },
+    "The usage script failed. Check that bash, jq and curl are installed.":
+        { fr: "Le script d'utilisation a échoué. Vérifiez que bash, jq et curl sont installés.", es: "El script de uso ha fallado. Comprueba que bash, jq y curl están instalados." },
     "Could not reach the usage API. Showing the last known values.":
         { fr: "Impossible de joindre l'API d'utilisation. Dernières valeurs connues affichées.", es: "No se pudo contactar con la API de uso. Se muestran los últimos valores conocidos." },
 }

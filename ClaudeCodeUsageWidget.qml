@@ -29,7 +29,8 @@ PluginComponent {
     property int refreshInterval: (pluginData.refreshInterval || 2) * 60000
     property bool showPacing: pluginData.showPacing !== false
     property var customProfiles: pluginData.customProfiles || []
-    property bool customProfilesRefreshPending: false
+    property bool refreshPending: false
+    property string profileNames: ""
 
     // API usage data
     property string subscriptionType: ""
@@ -41,6 +42,8 @@ PluginComponent {
     property bool extraUsageEnabled: false
     // ok | missing | expired | rate_limited | stale ("" until the first script run)
     property string authState: ""
+    // The last run of the script failed, so nothing on display is current
+    property bool scriptFailed: false
 
     // Weekly state
     property int weekMessages: 0
@@ -103,9 +106,9 @@ PluginComponent {
     property string displayFiveHourReset: currentPd && currentPd.fiveHourReset !== undefined ? currentPd.fiveHourReset : fiveHourReset
     property real displaySevenDayUtil: currentPd && currentPd.sevenDayUtil !== undefined ? currentPd.sevenDayUtil : sevenDayUtil
     property string displaySevenDayReset: currentPd && currentPd.sevenDayReset !== undefined ? currentPd.sevenDayReset : sevenDayReset
-    property string displayAuthState: currentPd && currentPd.authState !== undefined ? currentPd.authState : authState
+    property string displayAuthState: scriptFailed ? "error" : currentPd && currentPd.authState !== undefined ? currentPd.authState : authState
     // "" (not yet known) counts as fine so nothing flashes before the first run
-    readonly property bool authOk: authState === "" || authState === "ok"
+    readonly property bool authOk: !scriptFailed && (authState === "" || authState === "ok")
     readonly property bool displayAuthOk: displayAuthState === "" || displayAuthState === "ok"
     readonly property string displayAuthNotice: authNotice(displayAuthState)
     property real displayWeekTokens: currentPd && currentPd.weekTokens !== undefined ? currentPd.weekTokens : weekTokens
@@ -190,6 +193,7 @@ PluginComponent {
 
     // Live countdown
     property real countdownNow: Date.now()
+    property real lastRunAt: 0
 
     property string fiveHourCountdown: {
         if (!fiveHourReset)
@@ -227,27 +231,53 @@ PluginComponent {
             var now = Date.now();
             var elapsed = now - root.countdownNow;
             root.countdownNow = now;
-            // Large gap (>2min) indicates wake from sleep — force immediate refresh
-            if (elapsed > 120000 && !usageProcess.running) {
+            // Large gap (>2min) indicates wake from sleep — force immediate refresh.
+            // Likewise once a rate window has reset: its old percentage is wrong now.
+            var due = elapsed > 120000 || [root.fiveHourReset, root.sevenDayReset, root.displayFiveHourReset, root.displaySevenDayReset].some(r => resetSince(r, root.lastRunAt, now));
+            if (due && !usageProcess.running) {
                 usageProcess.running = true;
             }
         }
     }
 
-    // Script path via PluginService
-    property string scriptPath: PluginService.pluginDirectory + "/claudeCodeUsage/get-claude-usage"
+    // The plugin can also be installed system-wide, outside pluginDirectory
+    property string scriptPath: ((PluginService.getPluginPath ? PluginService.getPluginPath(pluginId) : "") || PluginService.pluginDirectory + "/claudeCodeUsage") + "/get-claude-usage"
 
     popoutWidth: 380
     popoutHeight: 740
 
     // --- Helpers ---
 
+    // Whether a rate window reset between the last run and now.
+    function resetSince(resetIso, lastRun, now) {
+        var resetMs = resetIso ? new Date(resetIso).getTime() : NaN;
+        return resetMs > lastRun && resetMs <= now;
+    }
+
+    // "name=tokens,name=tokens" to [{ modelName, modelTokens }], most used first.
+    function parseModels(val) {
+        var models = [];
+        var entries = val.split(",");
+        for (var i = 0; i < entries.length; i++) {
+            var eq = entries[i].indexOf("=");
+            if (eq >= 0)
+                models.push({
+                    modelName: entries[i].substring(0, eq),
+                    modelTokens: parseInt(entries[i].substring(eq + 1)) || 0
+                });
+        }
+        return models.sort(function (a, b) {
+            return b.modelTokens - a.modelTokens;
+        });
+    }
+
+    // Each limit is where the smaller unit would round up to 1000.0.
     function formatTokens(n) {
-        if (n >= 1000000000)
+        if (n >= 999950000)
             return (n / 1000000000).toFixed(1) + "B";
-        if (n >= 1000000)
+        if (n >= 999950)
             return (n / 1000000).toFixed(1) + "M";
-        if (n >= 1000)
+        if (n >= 999.5)
             return (n / 1000).toFixed(1) + "K";
         return Math.round(n).toString();
     }
@@ -358,6 +388,8 @@ PluginComponent {
             return tr("Claude Code login expired. Run `claude` to refresh it.");
         case "rate_limited":
             return tr("The usage API is rate limiting requests. Showing the last known values.");
+        case "error":
+            return tr("The usage script failed. Check that bash, jq and curl are installed.");
         case "stale":
             return tr("Could not reach the usage API. Showing the last known values.");
         default:
@@ -370,11 +402,11 @@ PluginComponent {
         var n = useEur ? usd * usdEurRate : usd;
         var sym = useEur ? "" : "$";
         var suffix = useEur ? " €" : "";
-        if (n >= 1000)
+        if (n >= 999.5)
             return sym + (n / 1000).toFixed(1) + "K" + suffix;
-        if (n >= 100)
+        if (n >= 99.95)
             return sym + Math.round(n) + suffix;
-        if (n >= 10)
+        if (n >= 9.995)
             return sym + n.toFixed(1) + suffix;
         return sym + n.toFixed(2) + suffix;
     }
@@ -530,17 +562,9 @@ PluginComponent {
             break;
         case "WEEK_MODELS":
             modelListData.clear();
-            if (val.length > 0) {
-                var wmpairs = val.split(",");
-                for (var wmi = 0; wmi < wmpairs.length; wmi++) {
-                    var wmeq = wmpairs[wmi].indexOf("=");
-                    if (wmeq >= 0)
-                        modelListData.append({
-                            modelName: wmpairs[wmi].substring(0, wmeq),
-                            modelTokens: parseInt(wmpairs[wmi].substring(wmeq + 1)) || 0
-                        });
-                }
-            }
+            parseModels(val).forEach(function (m) {
+                modelListData.append(m);
+            });
             break;
         case "DAILY":
             var parts = val.split(",");
@@ -570,6 +594,10 @@ PluginComponent {
             break;
         case "PROFILES":
             {
+                // Refilling the model would close the open profile list
+                if (val === profileNames)
+                    break;
+                profileNames = val;
                 profileListModel.clear();
                 profileListModel.append({
                     name: "all"
@@ -700,20 +728,7 @@ PluginComponent {
                         _pd3[pname3] = {};
                     else
                         _pd3[pname3] = Object.assign({}, _pd3[pname3]);
-                    var wms = [];
-                    if (mcsv.length > 0) {
-                        var mentries = mcsv.split(",");
-                        for (var mi = 0; mi < mentries.length; mi++) {
-                            var eq = mentries[mi].indexOf("=");
-                            if (eq < 0)
-                                continue;
-                            wms.push({
-                                modelName: mentries[mi].substring(0, eq),
-                                modelTokens: parseInt(mentries[mi].substring(eq + 1)) || 0
-                            });
-                        }
-                    }
-                    _pd3[pname3].weekModels = wms;
+                    _pd3[pname3].weekModels = parseModels(mcsv);
                 }
                 profileData = _pd3;
                 break;
@@ -723,10 +738,17 @@ PluginComponent {
 
     // --- Data fetching ---
 
-    // Pick up an added/removed profile now instead of waiting for the refresh timer
-    onCustomProfilesChanged: {
+    // Pick up an added/removed profile now instead of waiting for the refresh timer.
+    // DMS hands over a new array whenever any setting changes, so compare contents.
+    readonly property string customProfilesKey: JSON.stringify(customProfiles)
+    onCustomProfilesKeyChanged: runNow()
+    // DMS sets pluginId, and with it the path, only after creating the widget
+    onScriptPathChanged: runNow()
+
+    // Runs the script, again if it is running with what it was started with.
+    function runNow() {
         if (usageProcess.running)
-            customProfilesRefreshPending = true;
+            refreshPending = true;
         else
             usageProcess.running = true;
     }
@@ -737,20 +759,22 @@ PluginComponent {
         // while `running` is true, so a single run that never exits (a hung
         // `claude --version`, a stalled curl/find) freezes the widget on stale
         // values until the plugin is reloaded. Killing the run lets onExited fire.
-        command: ["timeout", "120", "bash", root.scriptPath].concat(root.customProfiles.filter(p => p && p.name && p.path).map(p => p.name + "=" + p.path))
+        command: ["timeout", "120", "bash", root.scriptPath].concat(root.customProfiles.filter(p => p && p.name && p.path).map(p => p.name.replace(/=/g, "-") + "=" + p.path))
         running: false
+        onStarted: root.lastRunAt = Date.now()
 
         stdout: SplitParser {
             onRead: data => root.parseLine(data.trim())
         }
 
         onExited: (exitCode, exitStatus) => {
+            root.scriptFailed = exitCode !== 0 && !root.refreshPending;
             if (exitCode === 0) {
                 root.isLoading = false;
                 root.refreshEpoch++;
             }
-            if (root.customProfilesRefreshPending) {
-                root.customProfilesRefreshPending = false;
+            if (root.refreshPending) {
+                root.refreshPending = false;
                 Qt.callLater(function() {
                     if (!usageProcess.running)
                         usageProcess.running = true;
@@ -786,6 +810,10 @@ PluginComponent {
 
                 property real percent: root.fiveHourUtil
                 onPercentChanged: requestPaint()
+                property color trackColor: Theme.surfaceVariant
+                onTrackColorChanged: requestPaint()
+                property color fillColor: root.progressColor(percent)
+                onFillColorChanged: requestPaint()
                 onWidthChanged: requestPaint()
 
                 onPaint: {
@@ -796,7 +824,7 @@ PluginComponent {
                     ctx.beginPath();
                     ctx.arc(cx, cy, r, 0, 2 * Math.PI);
                     ctx.lineWidth = lw;
-                    ctx.strokeStyle = Theme.surfaceVariant;
+                    ctx.strokeStyle = trackColor;
                     ctx.stroke();
 
                     var pct = percent / 100;
@@ -804,7 +832,7 @@ PluginComponent {
                         ctx.beginPath();
                         ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(pct, 1));
                         ctx.lineWidth = lw;
-                        ctx.strokeStyle = root.progressColor(percent);
+                        ctx.strokeStyle = fillColor;
                         ctx.lineCap = "round";
                         ctx.stroke();
                     }
@@ -834,6 +862,10 @@ PluginComponent {
 
                 property real percent: root.fiveHourUtil
                 onPercentChanged: requestPaint()
+                property color trackColor: Theme.surfaceVariant
+                onTrackColorChanged: requestPaint()
+                property color fillColor: root.progressColor(percent)
+                onFillColorChanged: requestPaint()
                 onWidthChanged: requestPaint()
 
                 onPaint: {
@@ -844,7 +876,7 @@ PluginComponent {
                     ctx.beginPath();
                     ctx.arc(cx, cy, r, 0, 2 * Math.PI);
                     ctx.lineWidth = lw;
-                    ctx.strokeStyle = Theme.surfaceVariant;
+                    ctx.strokeStyle = trackColor;
                     ctx.stroke();
 
                     var pct = percent / 100;
@@ -852,7 +884,7 @@ PluginComponent {
                         ctx.beginPath();
                         ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(pct, 1));
                         ctx.lineWidth = lw;
-                        ctx.strokeStyle = root.progressColor(percent);
+                        ctx.strokeStyle = fillColor;
                         ctx.lineCap = "round";
                         ctx.stroke();
                     }
@@ -873,13 +905,14 @@ PluginComponent {
     // Profile selector components — declared at root scope for Loader access
     Component {
         id: profileTabsComponent
-        Row {
+        // Wraps when the names don't fit on one line
+        Flow {
             spacing: Theme.spacingXS
 
             Repeater {
                 model: profileListModel
                 delegate: Rectangle {
-                    width: tabLabel.implicitWidth + Theme.spacingM * 2
+                    width: Math.min(tabLabel.implicitWidth + Theme.spacingM * 2, parent.width)
                     height: 32
                     radius: 16
                     color: root.selectedProfile === name ? Theme.primary : Theme.surfaceVariant
@@ -893,6 +926,8 @@ PluginComponent {
                     StyledText {
                         id: tabLabel
                         anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - Theme.spacingM * 2)
+                        elide: Text.ElideRight
                         text: name === "all" ? root.tr("All") : name
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: root.selectedProfile === name ? Font.Medium : Font.Normal
@@ -911,57 +946,52 @@ PluginComponent {
 
     Component {
         id: profileDropdownComponent
-        Rectangle {
-            // Note: z:100 on popup is scoped to subtree; cards below may overlap when open.
-            // Acceptable for >5 profiles (rare case). Full modal overlay is out of scope.
-            width: parent ? parent.width : 0
-            height: 36
-            radius: 8
-            color: Theme.surfaceVariant
+        // The list opens in place and pushes the cards down.
+        Column {
+            id: profileDropdown
+            property bool open: false
+            spacing: Theme.spacingXS
 
-            Row {
-                anchors.fill: parent
-                anchors.leftMargin: Theme.spacingM
-                anchors.rightMargin: Theme.spacingM
-                spacing: Theme.spacingXS
+            Rectangle {
+                width: parent.width
+                height: 36
+                radius: 8
+                color: Theme.surfaceVariant
 
-                StyledText {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.tr("Profile") + ":"
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: Theme.surfaceVariantText
+                Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spacingM
+                    anchors.rightMargin: Theme.spacingM
+                    spacing: Theme.spacingXS
+
+                    StyledText {
+                        id: dropdownLabel
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.tr("Profile") + ":"
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.surfaceVariantText
+                    }
+
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - dropdownLabel.width - parent.spacing
+                        elide: Text.ElideRight
+                        text: root.selectedProfile === "all" ? root.tr("All") : root.selectedProfile
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.weight: Font.Medium
+                        color: Theme.surfaceText
+                    }
                 }
 
-                StyledText {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.selectedProfile === "all" ? root.tr("All") : root.selectedProfile
-                    font.pixelSize: Theme.fontSizeSmall
-                    font.weight: Font.Medium
-                    color: Theme.surfaceText
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: profileDropdown.open = !profileDropdown.open
                 }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: profileDropdownPopup.visible = !profileDropdownPopup.visible
-            }
-
-            MouseArea {
-                id: profileDropdownOverlay
-                visible: profileDropdownPopup.visible
-                anchors.fill: root
-                z: 99
-                onClicked: profileDropdownPopup.visible = false
             }
 
             Rectangle {
-                id: profileDropdownPopup
-                visible: false
-                z: 100
-                anchors.top: parent.bottom
-                anchors.topMargin: 4
-                anchors.left: parent.left
+                visible: profileDropdown.open
                 width: parent.width
                 height: dropdownCol.implicitHeight + Theme.spacingS * 2
                 radius: 8
@@ -984,7 +1014,10 @@ PluginComponent {
                             StyledText {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.left: parent.left
+                                anchors.right: parent.right
                                 anchors.leftMargin: Theme.spacingXS
+                                anchors.rightMargin: Theme.spacingXS
+                                elide: Text.ElideRight
                                 text: name === "all" ? root.tr("All") : name
                                 font.pixelSize: Theme.fontSizeSmall
                                 color: root.selectedProfile === name ? Theme.primaryText : Theme.surfaceText
@@ -995,7 +1028,7 @@ PluginComponent {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     root.selectedProfile = name;
-                                    profileDropdownPopup.visible = false;
+                                    profileDropdown.open = false;
                                 }
                             }
                         }
@@ -1076,6 +1109,10 @@ PluginComponent {
 
                             property real percent: root.displayFiveHourUtil
                             onPercentChanged: requestPaint()
+                            property color trackColor: Theme.surfaceVariant
+                            onTrackColorChanged: requestPaint()
+                            property color fillColor: root.progressColor(percent)
+                            onFillColorChanged: requestPaint()
                             property var pace: root.fiveHourPace
                             onPaceChanged: requestPaint()
 
@@ -1087,7 +1124,7 @@ PluginComponent {
                                 ctx.beginPath();
                                 ctx.arc(cx, cy, r, 0, 2 * Math.PI);
                                 ctx.lineWidth = lw;
-                                ctx.strokeStyle = Theme.surfaceVariant;
+                                ctx.strokeStyle = trackColor;
                                 ctx.stroke();
 
                                 var pct = percent / 100;
@@ -1095,7 +1132,7 @@ PluginComponent {
                                     ctx.beginPath();
                                     ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(pct, 1));
                                     ctx.lineWidth = lw;
-                                    ctx.strokeStyle = root.progressColor(percent);
+                                    ctx.strokeStyle = fillColor;
                                     ctx.lineCap = "round";
                                     ctx.stroke();
                                 }
@@ -1174,6 +1211,10 @@ PluginComponent {
 
                             property real percent: root.displaySevenDayUtil
                             onPercentChanged: requestPaint()
+                            property color trackColor: Theme.surfaceVariant
+                            onTrackColorChanged: requestPaint()
+                            property color fillColor: root.progressColor(percent)
+                            onFillColorChanged: requestPaint()
                             property var pace: root.sevenDayPace
                             onPaceChanged: requestPaint()
 
@@ -1185,7 +1226,7 @@ PluginComponent {
                                 ctx.beginPath();
                                 ctx.arc(cx, cy, r, 0, 2 * Math.PI);
                                 ctx.lineWidth = lw;
-                                ctx.strokeStyle = Theme.surfaceVariant;
+                                ctx.strokeStyle = trackColor;
                                 ctx.stroke();
 
                                 var pct = percent / 100;
@@ -1193,7 +1234,7 @@ PluginComponent {
                                     ctx.beginPath();
                                     ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(pct, 1));
                                     ctx.lineWidth = lw;
-                                    ctx.strokeStyle = root.progressColor(percent);
+                                    ctx.strokeStyle = fillColor;
                                     ctx.lineCap = "round";
                                     ctx.stroke();
                                 }
@@ -1534,7 +1575,7 @@ PluginComponent {
                         if (root.selectedProfile === "all")
                             return modelListData.count > 0;
                         var pd = root.profileData[root.selectedProfile];
-                        return pd && pd.weekModels && pd.weekModels.length > 0;
+                        return !!(pd && pd.weekModels && pd.weekModels.length > 0);
                     }
 
                     Column {
