@@ -930,6 +930,15 @@ assert_eq "$(usage_field "$OUTPUT39" WEEK_TOKENS)" "150" "each field uses its ma
 assert_eq "$(usage_field "$OUTPUT39" WEEK_MESSAGES)" "2" "one deduplicated message per profile"
 assert_match "$(usage_field "$OUTPUT39" PROFILE_WEEK_TOKENS)" "default:100,work:50" "profile totals stay independent"
 
+# Without jq every figure would be 0: fail instead, so the widget can say so
+ENV_TOOLS=$(setup_env "test-tools")
+mkdir "$ENV_TOOLS/bin"
+for tool in bash mktemp rm; do ln -s "$(command -v $tool)" "$ENV_TOOLS/bin/$tool"; done
+STATUS=0
+OUTPUT_TOOLS=$(HOME="$ENV_TOOLS" PATH="$ENV_TOOLS/bin" bash "$SCRIPT" 2>&1) || STATUS=$?
+assert_eq "$STATUS" "127" "a missing jq is an error"
+assert_eq "$OUTPUT_TOOLS" "get-claude-usage: jq is not installed" "a missing jq is named"
+
 # ============================================================
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

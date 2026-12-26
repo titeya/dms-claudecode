@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -eu
 
+# Without them every value would come out as 0, which looks like real data
+for tool in jq curl; do
+    command -v "$tool" > /dev/null || { echo "get-claude-usage: $tool is not installed" >&2; exit 127; }
+done
+
 TMPDIR_ROOT=$(mktemp -d)
 trap 'rm -rf "$TMPDIR_ROOT"' EXIT
 

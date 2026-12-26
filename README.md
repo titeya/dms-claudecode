@@ -99,6 +99,7 @@ When that data can't be trusted, the popout shows a notice above the rate window
 | Claude Code login expired | The API rejected the token, or it is past its expiry. Run `claude` once to refresh it. |
 | The usage API is rate limiting requests | The API answered HTTP 429. It recovers on its own. |
 | Could not reach the usage API | Network error or an unexpected response. |
+| The usage script failed | `jq` or `curl` is missing, or the script did not finish. The other figures are not current either. |
 
 Token, cost and model statistics are read from the local session logs and keep working in every case. If you only use the Claude desktop app and never the CLI, there is no CLI login, so the rate-limit windows show the "No Claude Code CLI login found" notice until you sign in once with `claude /login`.
 
