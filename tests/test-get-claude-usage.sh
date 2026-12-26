@@ -957,6 +957,24 @@ tail -n 1 "$ROWS40" >> "$ROWS40"
 make_jsonl_line "$TODAY" claude-opus-4 1 0 0 0 s1 >> "$T40"
 assert_eq "$(week_tokens "$ENV40")" "116" "cache: rows of an interrupted run are dropped"
 
+# Rows lost in a crash while the offset survived
+: > "$ROWS40"
+assert_eq "$(week_tokens "$ENV40")" "116" "cache: lost rows are extracted again"
+
+# Same inode, other content, and larger than before
+{
+    make_jsonl_line "$TODAY" claude-opus-4 1000 0 0 0 s9
+    for _ in 1 2 3 4 5 6 7 8; do make_jsonl_line "$TODAY" claude-opus-4 1000 0 0 0 s9; done
+} > "$T40"
+assert_eq "$(week_tokens "$ENV40")" "9000" "cache: transcript rewritten in place is read again"
+
+# NUL bytes, as left by a power loss, cost only the damaged line
+{
+    printf '\0\0\0\0\n'
+    make_jsonl_line "$TODAY" claude-opus-4 50 0 0 0 s9
+} >> "$T40"
+assert_eq "$(week_tokens "$ENV40")" "9050" "cache: lines after NUL bytes are counted"
+
 make_jsonl_line "$TODAY" claude-opus-4 7 0 0 0 s1 > "$T40"
 assert_eq "$(week_tokens "$ENV40")" "7" "cache: truncated transcript is read again"
 
@@ -965,6 +983,17 @@ assert_eq "$(week_tokens "$ENV40")" "27" "cache: new transcript is added"
 rm "$T40"
 assert_eq "$(week_tokens "$ENV40")" "20" "cache: deleted transcript no longer counts"
 assert_eq "$(row_files "$ENV40")" "1" "cache: entry of a deleted transcript is removed"
+
+# The lock can be taken but nothing else can be written (root ignores modes)
+if [ "$(id -u)" -ne 0 ]; then
+    CACHE40=$(dirname "$ROWS40")
+    make_jsonl_line "$TODAY" claude-opus-4 4 0 0 0 s3 > "$ENV40/.claude/projects/test-project/c.jsonl"
+    chmod a-w "$CACHE40"
+    OUTPUT40=$(run_script "$ENV40") || true
+    chmod u+w "$CACHE40"
+    assert_eq "$(usage_field "$OUTPUT40" WEEK_TOKENS)" "24" "cache: read-only cache folder falls back to a full scan"
+    assert_match "$OUTPUT40" "^AUTH_STATE=" "cache: read-only cache folder does not stop the rest"
+fi
 
 # A plain file where the cache folder should be: nothing can be written there
 ENV41=$(setup_env "test41")
