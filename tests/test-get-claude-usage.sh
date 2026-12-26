@@ -51,7 +51,7 @@ run_script() {
     local home_dir="$1"
     shift
     # Override HOME and prepend mock curl to PATH; remaining args go to the script
-    HOME="$home_dir" PATH="$TMPDIR_ROOT:$PATH" bash "$SCRIPT" "$@" 2>/dev/null
+    HOME="$home_dir" XDG_CACHE_HOME="$home_dir/.cache" PATH="$TMPDIR_ROOT:$PATH" bash "$SCRIPT" "$@" 2>/dev/null
 }
 
 # Build a JSONL fixture line
@@ -929,6 +929,89 @@ OUTPUT39=$(run_script "$ENV39")
 assert_eq "$(usage_field "$OUTPUT39" WEEK_TOKENS)" "150" "each field uses its maximum and separate profiles do not deduplicate each other"
 assert_eq "$(usage_field "$OUTPUT39" WEEK_MESSAGES)" "2" "one deduplicated message per profile"
 assert_match "$(usage_field "$OUTPUT39" PROFILE_WEEK_TOKENS)" "default:100,work:50" "profile totals stay independent"
+
+# --- Incremental transcript cache ---
+# Every refresh after the first reads only appended bytes; the totals must match
+# a full scan whatever happened to the files in between.
+week_tokens() { usage_field "$(run_script "$1")" WEEK_TOKENS; }
+row_files() { find "$1/.cache/dms-claude-usage" -name '*.rows' | wc -l; }
+
+ENV40=$(setup_env "test40")
+T40="$ENV40/.claude/projects/test-project/a.jsonl"
+make_jsonl_line "$TODAY" claude-opus-4 100 0 0 0 s1 > "$T40"
+assert_eq "$(week_tokens "$ENV40")" "100" "cache: first run counts the transcript"
+assert_eq "$(week_tokens "$ENV40")" "100" "cache: unchanged transcript is not counted twice"
+
+make_jsonl_line "$TODAY" claude-opus-4 10 0 0 0 s1 >> "$T40"
+assert_eq "$(week_tokens "$ENV40")" "110" "cache: appended line is added"
+
+LINE40=$(make_jsonl_line "$TODAY" claude-opus-4 5 0 0 0 s1)
+printf '%s' "${LINE40:0:40}" >> "$T40"
+assert_eq "$(week_tokens "$ENV40")" "110" "cache: half-written line waits"
+printf '%s\n' "${LINE40:40}" >> "$T40"
+assert_eq "$(week_tokens "$ENV40")" "115" "cache: completed line is counted once"
+
+# A run killed after appending rows but before saving the offset
+ROWS40=$(find "$ENV40/.cache/dms-claude-usage" -name '*.rows')
+LAST40=$(tail -n 1 "$ROWS40")
+printf '%s\n' "$LAST40" >> "$ROWS40"
+make_jsonl_line "$TODAY" claude-opus-4 1 0 0 0 s1 >> "$T40"
+assert_eq "$(week_tokens "$ENV40")" "116" "cache: rows of an interrupted run are dropped"
+
+# Rows lost in a crash while the offset survived
+: > "$ROWS40"
+assert_eq "$(week_tokens "$ENV40")" "116" "cache: lost rows are extracted again"
+
+# Same inode, other content, and larger than before
+{
+    make_jsonl_line "$TODAY" claude-opus-4 1000 0 0 0 s9
+    for _ in 1 2 3 4 5 6 7 8; do make_jsonl_line "$TODAY" claude-opus-4 1000 0 0 0 s9; done
+} > "$T40"
+assert_eq "$(week_tokens "$ENV40")" "9000" "cache: transcript rewritten in place is read again"
+
+# NUL bytes, as left by a power loss, cost only the damaged line
+{
+    printf '\0\0\0\0\n'
+    make_jsonl_line "$TODAY" claude-opus-4 50 0 0 0 s9
+} >> "$T40"
+assert_eq "$(week_tokens "$ENV40")" "9050" "cache: lines after NUL bytes are counted"
+
+make_jsonl_line "$TODAY" claude-opus-4 7 0 0 0 s1 > "$T40"
+assert_eq "$(week_tokens "$ENV40")" "7" "cache: truncated transcript is read again"
+
+make_jsonl_line "$TODAY" claude-opus-4 20 0 0 0 s2 > "$ENV40/.claude/projects/test-project/b.jsonl"
+assert_eq "$(week_tokens "$ENV40")" "27" "cache: new transcript is added"
+rm "$T40"
+assert_eq "$(week_tokens "$ENV40")" "20" "cache: deleted transcript no longer counts"
+assert_eq "$(row_files "$ENV40")" "1" "cache: entry of a deleted transcript is removed"
+
+# The lock can be taken but nothing else can be written (root ignores modes)
+if [ "$(id -u)" -ne 0 ]; then
+    CACHE40=$(dirname "$ROWS40")
+    make_jsonl_line "$TODAY" claude-opus-4 4 0 0 0 s3 > "$ENV40/.claude/projects/test-project/c.jsonl"
+    chmod a-w "$CACHE40"
+    OUTPUT40=$(run_script "$ENV40") || true
+    chmod u+w "$CACHE40"
+    assert_eq "$(usage_field "$OUTPUT40" WEEK_TOKENS)" "24" "cache: read-only cache folder falls back to a full scan"
+    assert_match "$OUTPUT40" "^AUTH_STATE=" "cache: read-only cache folder does not stop the rest"
+fi
+
+# A record of an unexpected shape costs only itself, not the other transcripts
+ENV45=$(setup_env "test45")
+for name in a b; do
+    {
+        make_jsonl_line "$TODAY" claude-opus-4 50 0 0 0 "$name"
+        echo '{"type":"assistant","message":"text instead of an object"}'
+    } > "$ENV45/.claude/projects/test-project/$name.jsonl"
+done
+assert_eq "$(week_tokens "$ENV45")" "100" "cache: malformed records do not hide other transcripts"
+
+# A plain file where the cache folder should be: nothing can be written there
+ENV41=$(setup_env "test41")
+make_jsonl_line "$TODAY" claude-opus-4 33 0 0 0 s1 > "$ENV41/.claude/projects/test-project/a.jsonl"
+: > "$ENV41/.cache"
+assert_eq "$(week_tokens "$ENV41")" "33" "cache: unusable cache folder falls back to a full scan"
+assert_eq "$(week_tokens "$ENV41")" "33" "cache: fallback works on every run"
 
 # ============================================================
 echo ""

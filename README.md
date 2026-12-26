@@ -85,6 +85,8 @@ The plugin runs a lightweight bash script at the configured interval that:
 3. Scans `<config dir>/projects/` for every discovered profile (see above) for token consumption statistics — each profile is processed in parallel
 4. Fetches model pricing from LiteLLM and USD/EUR exchange rate from ECB (cached daily in `~/.claude/pricing-cache.json`)
 
+Transcripts are read incrementally: the rows already extracted from each file are kept in `~/.cache/dms-claude-usage/`, so after the first scan a refresh only parses what was appended since. The folder can be deleted at any time; the next refresh rebuilds it.
+
 API usage responses are cached for 2 minutes (`~/.claude/usage-cache.json`) to avoid rate limiting, with stale fallback on errors.
 
 ### Sign-in status

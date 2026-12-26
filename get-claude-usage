@@ -138,9 +138,13 @@ count_profile_tokens() {
         day_dates="${day_dates:+${day_dates},}${d}"
     done
 
-    # Scan originals too: a recent resumed transcript can contain copies of
-    # messages from an old file. File mtimes cannot bound billing dates.
-    find "$proj_dir" -name "*.jsonl" -exec cat {} + 2>/dev/null \
+    # Usage: extract_rows <transcript_chunk>
+    # Prints one "date model in out cache_read cache_write session key" row per
+    # assistant record. grep is only a coarse pre-filter: most transcript bytes
+    # are tool results, and it drops them far faster than jq can parse them.
+    # -a: a stray NUL byte must cost one line, not the whole chunk.
+    extract_rows() {
+        grep -a '"type": *"assistant"' "$1" 2>/dev/null \
         | jq -r -R 'fromjson? | select(.type == "assistant")
             # Bucket by LOCAL calendar date, not UTC. Timestamps are ISO-8601 UTC
             # (e.g. 2026-06-30T00:10:33Z); convert to the local date so the daily
@@ -155,6 +159,84 @@ count_profile_tokens() {
                then ([.message.id, .requestId] | tojson | @base64)
                else "-" end) as $key
             | "\($d) \(.message.model // "unknown") \(.message.usage.input_tokens // 0) \(.message.usage.output_tokens // 0) \(.message.usage.cache_read_input_tokens // 0) \(.message.usage.cache_creation_input_tokens // 0) \(.sessionId // "unknown") \($key)"' \
+        || [ $? -eq 5 ]  # 5: some record had an unexpected shape and was skipped
+    }
+
+    # Usage: tail_sum <transcript> <offset>
+    # Checksum of the last bytes before the offset.
+    tail_sum() {
+        local n=$(($2 < 512 ? $2 : 512))
+        tail -c +"$(($2 - n + 1))" "$1" 2>/dev/null | head -c "$n" | cksum | cut -d' ' -f1
+    }
+
+    # Usage: update_rows <cache_dir> <list_file>
+    # Brings <cache_dir> up to date and lists its rows files, NUL-separated.
+    # Transcripts are append-only, so only the bytes appended since the last run
+    # are parsed. Fails if something can't be written. Each transcript has:
+    #   <inode>.rows  its rows, before deduplication, which needs all files
+    #   <inode>.meta  offset read so far, size of .rows, mtime, tail_sum, path
+    update_rows() {
+        local cache_dir="$1" list="$2"
+        local chunk="${TMPDIR_ROOT}/chunk_${BASHPID}"
+        local -A seen=() rows_size=()
+        local ino size mtime path meta rows off rsize osize orsize omtime osum opath f
+        : > "$list" || return 1
+        while read -r f size; do
+            rows_size["$f"]=$size
+        done < <(find "$cache_dir" -name '*.rows' -printf '%f %s\n' 2>/dev/null)
+
+        # Scan originals too: a recent resumed transcript can contain copies of
+        # messages from an old file. File mtimes cannot bound billing dates.
+        while read -r ino size mtime path; do
+            meta="${cache_dir}/${ino}.meta"
+            rows="${cache_dir}/${ino}.rows"
+            seen["$ino"]=1
+            printf '%s\0' "$rows" >> "$list" || return 1
+            off=0; rsize=0
+            if [ -f "$meta" ] && read -r osize orsize omtime osum opath < "$meta" \
+                && [ "$opath" = "$path" ] && [ "$osize" -le "$size" ] \
+                && [ "${rows_size["${ino}.rows"]:--1}" -ge "$orsize" ]; then
+                [ "$osize" -eq "$size" ] && [ "$omtime" = "$mtime" ] && continue
+                # Rewritten in place: what was read before is no longer there
+                if [ "$(tail_sum "$path" "$osize")" = "$osum" ]; then
+                    off=$osize; rsize=$orsize
+                fi
+            fi
+            # Also drops rows left by a run killed before it saved the offset
+            { : >> "$rows" && truncate -s "$rsize" "$rows"; } || return 1
+            tail -c +"$((off + 1))" "$path" 2>/dev/null | head -c "$((size - off))" > "$chunk" || return 1
+            # Leave a half-written last line for the next run
+            if [ -n "$(tail -c 1 "$chunk" | tr '\0' x)" ]; then
+                sed -i '$d' "$chunk" || return 1
+            fi
+            extract_rows "$chunk" >> "$rows" || return 1
+            off=$((off + $(stat -c %s "$chunk")))
+            printf '%s %s %s %s %s\n' "$off" "$(stat -c %s "$rows")" "$mtime" "$(tail_sum "$path" "$off")" "$path" > "$meta" || return 1
+        done < <(find "$proj_dir" -name "*.jsonl" -printf '%i %s %T@ %p\n' 2>/dev/null)
+        rm -f "$chunk"
+
+        # Drop entries for transcripts that are gone
+        for f in "$cache_dir"/*.meta "$cache_dir"/*.rows; do
+            [ -e "$f" ] || continue
+            ino="${f##*/}"
+            ino="${ino%.*}"
+            [ -n "${seen[$ino]:-}" ] || rm -f "$f"
+        done
+        return 0
+    }
+
+    # Rows hold local dates, so the time zone is part of the cache key. The lock
+    # keeps overlapping refreshes from appending the same rows twice. If the
+    # cache can't be used, do a full scan in the temp dir.
+    local cache_dir rows_list="${TMPDIR_ROOT}/rows_list_${BASHPID}"
+    cache_dir="${XDG_CACHE_HOME:-${HOME}/.cache}/dms-claude-usage/v3/$(printf '%s|%s|%s' "$proj_dir" "${TZ:-}" "$(readlink -f /etc/localtime 2>/dev/null)" | md5sum | cut -c1-16)"
+    if ! { mkdir -p "$cache_dir" && exec 9>"${cache_dir}/.lock" && flock -w 60 9 \
+        && update_rows "$cache_dir" "$rows_list"; } 2>/dev/null; then
+        cache_dir="${TMPDIR_ROOT}/rows_${BASHPID}"
+        { mkdir -p "$cache_dir" && update_rows "$cache_dir" "$rows_list"; } 2>/dev/null || true
+    fi
+
+    { xargs -0 -r cat -- < "$rows_list"; } 2>/dev/null \
         | awk '
         {
             key = ($8 == "-") ? "row:" NR : "message:" $8
