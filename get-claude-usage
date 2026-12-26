@@ -315,8 +315,9 @@ fetch_profile_usage() {
             # -w appends the HTTP status after the body on its own line, so the
             # failure can be classified; curl failing outright leaves status 000.
             local raw http_code expires_at
-            raw=$(curl -s --max-time 5 -w '\n%{http_code}' \
-                -H "Authorization: Bearer $token" \
+            # The token goes through stdin: arguments are visible to every process.
+            raw=$(printf 'Authorization: Bearer %s\n' "$token" | curl -s --max-time 5 -w '\n%{http_code}' \
+                -H @- \
                 -H "Accept: application/json" \
                 -H "Content-Type: application/json" \
                 -H "User-Agent: claude-code/${CLAUDE_VERSION}" \

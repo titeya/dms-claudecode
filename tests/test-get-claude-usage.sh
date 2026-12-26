@@ -33,12 +33,16 @@ setup_env() {
 #   MOCK_USAGE_CODE  HTTP status printed by -w (default 200)
 #   MOCK_USAGE_FAIL  non-empty: exit 6 with no output, like a network failure
 #   MOCK_CURL_LOG    file that gets one line per usage request
+#   MOCK_CURL_ARGS   file that gets the arguments of the usage request
+#   MOCK_CURL_STDIN  file that gets its standard input
 mock_curl="$TMPDIR_ROOT/curl"
 cat > "$mock_curl" << 'CURLEOF'
 #!/usr/bin/env bash
 case "$*" in
     *api/oauth/usage*)
         [ -n "${MOCK_CURL_LOG:-}" ] && echo "usage" >> "$MOCK_CURL_LOG"
+        [ -n "${MOCK_CURL_ARGS:-}" ] && printf '%s\n' "$@" > "$MOCK_CURL_ARGS"
+        [ -n "${MOCK_CURL_STDIN:-}" ] && cat > "$MOCK_CURL_STDIN"
         [ -n "${MOCK_USAGE_FAIL:-}" ] && exit 6
         printf '%s\n%s' "${MOCK_USAGE_BODY:-{\}}" "${MOCK_USAGE_CODE:-200}"
         ;;
@@ -929,6 +933,13 @@ OUTPUT39=$(run_script "$ENV39")
 assert_eq "$(usage_field "$OUTPUT39" WEEK_TOKENS)" "150" "each field uses its maximum and separate profiles do not deduplicate each other"
 assert_eq "$(usage_field "$OUTPUT39" WEEK_MESSAGES)" "2" "one deduplicated message per profile"
 assert_match "$(usage_field "$OUTPUT39" PROFILE_WEEK_TOKENS)" "default:100,work:50" "profile totals stay independent"
+
+# The token must not show up in the process list
+ENV_ARGV=$(setup_env "test-argv")
+echo '{"claudeAiOauth":{"accessToken":"secret-token"}}' > "$ENV_ARGV/.claude/.credentials.json"
+MOCK_CURL_ARGS="$ENV_ARGV/args" MOCK_CURL_STDIN="$ENV_ARGV/stdin" run_script "$ENV_ARGV" > /dev/null
+assert_eq "$(grep -c secret-token "$ENV_ARGV/args")" "0" "token is not in curl's arguments"
+assert_eq "$(cat "$ENV_ARGV/stdin")" "Authorization: Bearer secret-token" "token is sent as a header through stdin"
 
 # ============================================================
 echo ""
